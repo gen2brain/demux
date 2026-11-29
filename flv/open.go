@@ -78,8 +78,17 @@ func Open(r io.ReaderAt, size int64) (*File, error) {
 		n := u24(b[1:])
 		end := p + 11 + int64(n)
 
-		if end > size {
-			break
+		ok, err := f.intact(b, end, size)
+		if err != nil {
+			return nil, err
+		}
+
+		if !ok {
+			if p, err = f.resync(p+1, size); err != nil {
+				return nil, err
+			}
+
+			continue
 		}
 
 		if b[0]&0x20 != 0 {
@@ -92,8 +101,6 @@ func Open(r io.ReaderAt, size int64) (*File, error) {
 			dts:  time.Duration(uint32(u24(b[4:]))|uint32(b[7])<<24) * time.Millisecond,
 			head: b[11:min(len(b), 11+n)],
 		}
-
-		var err error
 
 		switch b[0] & 0x1f {
 		case TagVideo:
@@ -115,6 +122,81 @@ func Open(r io.ReaderAt, size int64) (*File, error) {
 	f.finish(last)
 
 	return f, nil
+}
+
+func plausible(b []byte) bool {
+	return b[0]&0xc0 == 0 && b[8] == 0 && b[9] == 0 && b[10] == 0
+}
+
+func known(typ byte) bool {
+	switch typ & 0x1f {
+	case TagAudio, TagVideo, TagScript:
+		return true
+	}
+
+	return false
+}
+
+func (f *File) intact(head []byte, end, size int64) (bool, error) {
+	if !plausible(head) || end > size {
+		return false, nil
+	}
+
+	if end+4 > size {
+		return true, nil
+	}
+
+	var b [15]byte
+
+	t := b[:min(int64(len(b)), size-end)]
+	if err := f.read(t, end); err != nil {
+		return false, err
+	}
+
+	if binary.BigEndian.Uint32(t) == uint32(u24(head[1:])+11) {
+		return true, nil
+	}
+
+	return len(t) < 15 || plausible(t[4:]) && known(t[4]), nil
+}
+
+func (f *File) resync(from, size int64) (int64, error) {
+	buf := make([]byte, 1<<16)
+
+	for at := from; at+11 <= size; at += int64(len(buf)) - 11 {
+		b := buf[:min(int64(len(buf)), size-at)]
+		if err := f.read(b, at); err != nil {
+			return 0, err
+		}
+
+		for i := 0; i+11 <= len(b); i++ {
+			if !known(b[i]) || !plausible(b[i:]) {
+				continue
+			}
+
+			q := at + int64(i)
+			end := q + 11 + int64(u24(b[i+1:]))
+
+			if end+4 > size {
+				continue
+			}
+
+			var t [4]byte
+			if err := f.read(t[:], end); err != nil {
+				return 0, err
+			}
+
+			if int64(binary.BigEndian.Uint32(t[:])) == end-q {
+				return q, nil
+			}
+		}
+
+		if len(b) < len(buf) {
+			break
+		}
+	}
+
+	return size, nil
 }
 
 func (f *File) read(b []byte, off int64) error {

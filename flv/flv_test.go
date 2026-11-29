@@ -453,6 +453,47 @@ func TestRefusals(t *testing.T) {
 	}
 }
 
+func TestResync(t *testing.T) {
+	a := flvTag(9, 0, []byte{0x22}, []byte("aa"))
+	b := flvTag(9, 40, []byte{0x22}, []byte("bbbbbb"))
+	c := flvTag(9, 80, []byte{0x22}, []byte("cc"))
+
+	short := slices.Clone(b)
+	short[3] = 3
+
+	f, err := openBytes(flvFile(a, short, []byte{0x7a, 0xe3, 0xe2, 0x4e, 9, 0, 0}, c))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	check(t, f, []want{
+		{0, 0, 0, "aa", false, -1, "2", ""},
+		{0, 80 * ms, 80 * ms, "cc", false, -1, "2", ""},
+	})
+
+	var broken [][]byte
+
+	for _, tag := range [][]byte{a, b, c} {
+		tag = slices.Clone(tag)
+		binary.BigEndian.PutUint32(tag[len(tag)-4:], uint32(len(tag)-15))
+		broken = append(broken, tag)
+	}
+
+	f, err = openBytes(flvFile(broken...))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if f.Video().Len() != 3 {
+		t.Fatalf("%d samples from tags whose sizes leave out the header, want 3", f.Video().Len())
+	}
+
+	f, err = openBytes(flvFile(bytes.Repeat([]byte{0xff}, 40), a, c))
+	if err != nil || f.Video().Len() != 2 {
+		t.Fatalf("junk before the first tag: %v", err)
+	}
+}
+
 func TestTruncated(t *testing.T) {
 	for _, path := range testFiles(t) {
 		data, err := os.ReadFile(path)
