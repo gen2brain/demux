@@ -44,7 +44,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pkg: [./avi/, ./flv/, ./mkv/, ./mp4/]
+        pkg: [./avi/, ./flv/, ./ivf/, ./mkv/, ./mp4/, ./ps/]
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v4
